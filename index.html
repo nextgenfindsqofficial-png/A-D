@@ -9,6 +9,10 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet">
 
+    <!-- LEAFLET LIVE MAP SDK -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
     <!-- FIREBASE COMPAT SDKs -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
@@ -38,6 +42,16 @@
         .glass-header {
             background: rgba(13, 17, 23, 0.88);
             backdrop-filter: blur(12px);
+        }
+        #riderLiveMap {
+            height: 360px;
+            width: 100%;
+            border-radius: 16px;
+            z-index: 10;
+        }
+        .leaflet-container {
+            background: #0D1117;
+            font-family: 'Plus Jakarta Sans', sans-serif;
         }
     </style>
 </head>
@@ -150,13 +164,42 @@
 
     <!-- RIDER PORTAL VIEW -->
     <section id="riderPortalView" class="hidden flex-1 pt-28 pb-16 px-4 sm:px-6 lg:px-8">
-        <div class="max-w-3xl mx-auto space-y-6">
+        <div class="max-w-4xl mx-auto space-y-6">
             <div class="bg-brand-card border border-brand-border rounded-2xl p-4 flex items-center justify-between gap-3">
                 <div>
                     <h1 class="text-lg sm:text-xl font-bold text-white"><i class="fa-solid fa-motorcycle text-amber-400 mr-2"></i>A&D Foods Rider Mode</h1>
                     <p id="gpsStatusText" class="text-xs text-slate-400 mt-0.5">Checking GPS proximity to kitchen...</p>
                 </div>
                 <button onclick="switchPageView('store')" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3.5 py-2 rounded-xl border border-brand-border cursor-pointer">Back to Store</button>
+            </div>
+
+            <!-- LIVE ROAD NAVIGATION MAP (PICKME-STYLE AUTO FIT & REMAINING ROUTE) -->
+            <div id="riderLiveMapCard" class="hidden bg-brand-card border border-brand-border rounded-2xl p-4 sm:p-5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                            <i class="fa-solid fa-route text-sky-400"></i>
+                            <span id="liveRouteTitle">Live Road Route</span>
+                        </h2>
+                        <p id="liveRouteMeta" class="text-xs text-slate-400">Updates automatically as your GPS moves.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="setActiveRouteLeg('toKitchen')" id="btnLegToKitchen" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-500 text-black cursor-pointer">
+                            1. Rider → Kitchen
+                        </button>
+                        <button type="button" onclick="setActiveRouteLeg('toCustomer')" id="btnLegToCustomer" class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-brand-border cursor-pointer">
+                            2. Kitchen → Customer GPS
+                        </button>
+                        <button type="button" onclick="toggleAutoZoom()" id="btnAutoZoom" class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-pointer">
+                            Auto-Zoom: ON
+                        </button>
+                        <a id="externalGmapsBtn" href="#" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white inline-flex items-center gap-1">
+                            <i class="fa-solid fa-up-right-from-square"></i>
+                            <span>Google Maps</span>
+                        </a>
+                    </div>
+                </div>
+                <div id="riderLiveMap" class="border border-brand-border"></div>
             </div>
 
             <!-- SECURITY NOTICE BANNER -->
@@ -309,7 +352,7 @@
 
                 <p class="text-[11px] text-slate-400">
                     <i class="fa-solid fa-circle-info text-brand-gold mr-1"></i>
-                    Pin your device GPS so Google Maps can highlight the exact road from A&D Foods Kitchen to your location, and auto-calculate the rider fee upon arrival.
+                    Pin your device GPS so the rider gets an exact road route from A&D Foods Kitchen to your location, and auto-calculates the rider fee upon arrival.
                 </p>
 
                 <button type="submit" class="w-full bg-gradient-to-r from-brand-orange to-amber-600 hover:opacity-95 text-white font-bold py-3 rounded-xl transition-all cursor-pointer">
@@ -405,7 +448,7 @@
         const defaultPhoneNumber = "94771234567";
         const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
         const MAX_RIDER_RADIUS_KM = 15;
-        const ARRIVAL_THRESHOLD_KM = 0.25; // Within 250m of drop-off counts as arrived
+        const ARRIVAL_THRESHOLD_KM = 0.25;
         const SESSION_KEY = "ad_verified_rider_id";
 
         // Kitchen reference coordinates (Kaludewala / Parawatta, Matale)
@@ -472,6 +515,16 @@
         let riderDistanceToKitchenKm = null;
         let gpsStarted = false;
 
+        // Live Leaflet Map State
+        let riderMap = null;
+        let riderMarker = null;
+        let targetMarker = null;
+        let kitchenMarker = null;
+        let routePolyline = null;
+        let activeRouteLeg = 'toKitchen'; // 'toKitchen' | 'toCustomer'
+        let selectedOrderForRoute = null;
+        let autoZoomEnabled = true;
+
         function switchPageView(view) {
             const storeView = document.getElementById('storefrontView');
             const riderView = document.getElementById('riderPortalView');
@@ -486,6 +539,7 @@
                     updateRiderGPS();
                 }
                 evaluateRiderAuthState();
+                initOrRefreshRiderMap();
                 window.scrollTo({ top: 0, behavior: 'smooth' });
             } else {
                 riderView.classList.add('hidden');
@@ -531,8 +585,12 @@
 
         db.ref('orders').on('value', (snap) => {
             ordersMap = snap.val() || {};
+            if (selectedOrderForRoute && ordersMap[selectedOrderForRoute.id]) {
+                selectedOrderForRoute = ordersMap[selectedOrderForRoute.id];
+            }
             renderAdminOrders();
             renderRiderOrders();
+            updateLiveNavigationMap();
         });
 
         db.ref('riders').on('value', (snap) => {
@@ -548,6 +606,7 @@
             });
             renderAdminRiders();
             evaluateRiderAuthState();
+            updateLiveNavigationMap();
         });
 
         function isItemAvailable(item) {
@@ -689,7 +748,7 @@
             const latVal = document.getElementById('orderCustLat').value;
             const lngVal = document.getElementById('orderCustLng').value;
             if (!latVal || !lngVal) {
-                alert('Please tap "Pin Device GPS" first so the rider gets an exact map route to your location.');
+                alert('Please tap "Pin Device GPS" first so the rider gets an exact road route to your location.');
                 return;
             }
 
@@ -744,23 +803,196 @@
             `;
         }
 
-        // Leg 1: Rider current GPS -> Kitchen (7.4931034, 80.6346441)
-        function buildRiderToKitchenMapUrl() {
+        // LIVE MAP + OSRM ROAD ROUTING + AUTO FIT BOUNDS
+        function initOrRefreshRiderMap() {
+            const mapCard = document.getElementById('riderLiveMapCard');
+            const isVerified = Boolean(activeRiderId && ridersMap[activeRiderId] && ridersMap[activeRiderId].otpVerified);
+            if (!mapCard) return;
+
+            if (!isVerified) {
+                mapCard.classList.add('hidden');
+                return;
+            }
+
+            mapCard.classList.remove('hidden');
+
+            if (!riderMap) {
+                riderMap = L.map('riderLiveMap', { zoomControl: true }).setView([KITCHEN_COORDS.lat, KITCHEN_COORDS.lng], 15);
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 19,
+                    attribution: '&copy; OpenStreetMap'
+                }).addTo(riderMap);
+
+                kitchenMarker = L.circleMarker([KITCHEN_COORDS.lat, KITCHEN_COORDS.lng], {
+                    radius: 8,
+                    fillColor: '#FF8C00',
+                    color: '#FFFFFF',
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 0.95
+                }).addTo(riderMap).bindPopup('A&D Foods Kitchen');
+            }
+
+            setTimeout(() => {
+                riderMap.invalidateSize();
+                updateLiveNavigationMap();
+            }, 120);
+        }
+
+        function setActiveRouteLeg(leg) {
+            activeRouteLeg = leg;
+            const b1 = document.getElementById('btnLegToKitchen');
+            const b2 = document.getElementById('btnLegToCustomer');
+            if (b1 && b2) {
+                b1.className = leg === 'toKitchen'
+                    ? 'text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-500 text-black cursor-pointer'
+                    : 'text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-brand-border cursor-pointer';
+                b2.className = leg === 'toCustomer'
+                    ? 'text-xs font-bold px-3 py-1.5 rounded-lg bg-sky-500 text-black cursor-pointer'
+                    : 'text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-brand-border cursor-pointer';
+            }
+            autoZoomEnabled = true;
+            updateAutoZoomButtonLabel();
+            updateLiveNavigationMap();
+        }
+
+        function toggleAutoZoom() {
+            autoZoomEnabled = !autoZoomEnabled;
+            updateAutoZoomButtonLabel();
+            if (autoZoomEnabled) updateLiveNavigationMap();
+        }
+
+        function updateAutoZoomButtonLabel() {
+            const btn = document.getElementById('btnAutoZoom');
+            if (!btn) return;
+            btn.textContent = autoZoomEnabled ? 'Auto-Zoom: ON' : 'Auto-Zoom: OFF';
+            btn.className = autoZoomEnabled
+                ? 'text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-pointer'
+                : 'text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400 border border-brand-border cursor-pointer';
+        }
+
+        function getExternalGoogleMapsUrl() {
+            if (activeRouteLeg === 'toCustomer' && selectedOrderForRoute && selectedOrderForRoute.customerCoords) {
+                const c = selectedOrderForRoute.customerCoords;
+                return `https://www.google.com/maps/dir/?api=1&origin=${KITCHEN_COORDS.lat},${KITCHEN_COORDS.lng}&destination=${c.lat},${c.lng}&travelmode=driving`;
+            }
             const dest = `${KITCHEN_COORDS.lat},${KITCHEN_COORDS.lng}`;
-            if (riderCurrentCoords && riderCurrentCoords.lat && riderCurrentCoords.lng) {
+            if (riderCurrentCoords) {
                 return `https://www.google.com/maps/dir/?api=1&origin=${riderCurrentCoords.lat},${riderCurrentCoords.lng}&destination=${dest}&travelmode=driving`;
             }
             return `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving`;
         }
 
-        // Leg 2: Kitchen (7.4931034, 80.6346441) -> Customer GPS coordinates
-        function buildKitchenToCustomerMapUrl(order) {
-            const origin = `${KITCHEN_COORDS.lat},${KITCHEN_COORDS.lng}`;
-            if (order.customerCoords && order.customerCoords.lat && order.customerCoords.lng) {
-                const dest = `${order.customerCoords.lat},${order.customerCoords.lng}`;
-                return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}&travelmode=driving`;
+        async function updateLiveNavigationMap() {
+            if (!riderMap) return;
+            const extBtn = document.getElementById('externalGmapsBtn');
+            if (extBtn) extBtn.href = getExternalGoogleMapsUrl();
+
+            const titleEl = document.getElementById('liveRouteTitle');
+            const metaEl = document.getElementById('liveRouteMeta');
+
+            // Update Rider Live Marker
+            if (riderCurrentCoords) {
+                const rLatLng = [riderCurrentCoords.lat, riderCurrentCoords.lng];
+                if (!riderMarker) {
+                    riderMarker = L.circleMarker(rLatLng, {
+                        radius: 8,
+                        fillColor: '#38BDF8',
+                        color: '#FFFFFF',
+                        weight: 2,
+                        opacity: 1,
+                        fillOpacity: 1
+                    }).addTo(riderMap).bindPopup('Your Live GPS');
+                } else {
+                    riderMarker.setLatLng(rLatLng);
+                }
             }
-            return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${encodeURIComponent(order.customerAddress + ', Matale, Sri Lanka')}&travelmode=driving`;
+
+            // Pick active order if none selected
+            if (!selectedOrderForRoute) {
+                const mine = Object.values(ordersMap).find(o => o.assignedRider && o.assignedRider.id === activeRiderId && o.riderStatus !== 'DELIVERED');
+                if (mine) selectedOrderForRoute = mine;
+            }
+
+            let startPoint = riderCurrentCoords || KITCHEN_COORDS;
+            let endPoint = KITCHEN_COORDS;
+
+            if (activeRouteLeg === 'toCustomer' && selectedOrderForRoute && selectedOrderForRoute.customerCoords) {
+                startPoint = riderCurrentCoords || KITCHEN_COORDS;
+                endPoint = {
+                    lat: Number(selectedOrderForRoute.customerCoords.lat),
+                    lng: Number(selectedOrderForRoute.customerCoords.lng)
+                };
+                if (titleEl) titleEl.textContent = `Route: Remaining Road to Customer (${selectedOrderForRoute.id})`;
+            } else {
+                startPoint = riderCurrentCoords || KITCHEN_COORDS;
+                endPoint = KITCHEN_COORDS;
+                if (titleEl) titleEl.textContent = 'Route: Rider Live GPS → A&D Foods Kitchen';
+            }
+
+            // Target marker
+            const tLatLng = [endPoint.lat, endPoint.lng];
+            if (!targetMarker) {
+                targetMarker = L.circleMarker(tLatLng, {
+                    radius: 8,
+                    fillColor: '#22C55E',
+                    color: '#FFFFFF',
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 0.95
+                }).addTo(riderMap).bindPopup('Destination');
+            } else {
+                targetMarker.setLatLng(tLatLng);
+            }
+
+            // Fetch real road geometry from OSRM
+            try {
+                const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${startPoint.lng},${startPoint.lat};${endPoint.lng},${endPoint.lat}?overview=full&geometries=geojson`;
+                const res = await fetch(osrmUrl);
+                const data = await res.json();
+
+                let coordsLatLng = [[startPoint.lat, startPoint.lng], [endPoint.lat, endPoint.lng]];
+                let distKmText = '';
+                let durMinText = '';
+
+                if (data.code === 'Ok' && data.routes && data.routes[0]) {
+                    const route = data.routes[0];
+                    coordsLatLng = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+                    distKmText = `${(route.distance / 1000).toFixed(2)} km remaining`;
+                    durMinText = `~${Math.max(1, Math.round(route.duration / 60))} min`;
+                }
+
+                if (routePolyline) {
+                    riderMap.removeLayer(routePolyline);
+                }
+                routePolyline = L.polyline(coordsLatLng, {
+                    color: activeRouteLeg === 'toCustomer' ? '#38BDF8' : '#F59E0B',
+                    weight: 6,
+                    opacity: 0.95
+                }).addTo(riderMap);
+
+                if (metaEl) {
+                    metaEl.textContent = distKmText
+                        ? `${distKmText} (${durMinText}) • Road highlighted from your live position`
+                        : 'Live GPS tracking active';
+                }
+
+                // Smoothly zoom/fit so rider + target stay framed cleanly as distance changes
+                if (autoZoomEnabled) {
+                    const bounds = L.latLngBounds(coordsLatLng);
+                    if (riderCurrentCoords) bounds.extend([riderCurrentCoords.lat, riderCurrentCoords.lng]);
+                    bounds.extend(tLatLng);
+                    riderMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 17, animate: true });
+                }
+            } catch (_) {
+                if (routePolyline) riderMap.removeLayer(routePolyline);
+                routePolyline = L.polyline([[startPoint.lat, startPoint.lng], tLatLng], {
+                    color: '#F59E0B',
+                    weight: 5,
+                    dashArray: '6,6'
+                }).addTo(riderMap);
+                if (metaEl) metaEl.textContent = 'Live GPS active (direct fallback line)';
+            }
         }
 
         // RIDER FUNCTIONS
@@ -818,8 +1050,9 @@
                 }
 
                 renderRiderOrders();
+                updateLiveNavigationMap();
             }, () => {
-                el.textContent = "Enable location permission to verify proximity & auto-calculate arrival fee.";
+                el.textContent = "Enable location permission to verify proximity & live route.";
             }, { enableHighAccuracy: true });
         }
 
@@ -860,6 +1093,7 @@
                 authCard.classList.remove('hidden');
                 dashCard.classList.add('hidden');
                 otpSec.classList.add('hidden');
+                initOrRefreshRiderMap();
                 return;
             }
 
@@ -881,6 +1115,7 @@
                 authCard.classList.remove('hidden');
                 dashCard.classList.add('hidden');
                 otpSec.classList.add('hidden');
+                initOrRefreshRiderMap();
                 return;
             }
 
@@ -890,15 +1125,18 @@
                 dashCard.classList.remove('hidden');
                 document.getElementById('riderSessionBadge').textContent = `Verified Rider: ${r.name} (${r.plate}) • 100% Delivery Fee Earned`;
                 renderRiderOrders();
+                initOrRefreshRiderMap();
             } else if (r.status === 'OTP_SENT' && r.otpCode) {
                 authCard.classList.remove('hidden');
                 dashCard.classList.add('hidden');
                 otpSec.classList.remove('hidden');
                 otpInfo.textContent = `Admin approved! OTP dispatched for ${r.phone}: ${r.otpCode}`;
+                initOrRefreshRiderMap();
             } else {
                 authCard.classList.remove('hidden');
                 dashCard.classList.add('hidden');
                 otpSec.classList.add('hidden');
+                initOrRefreshRiderMap();
             }
         }
 
@@ -924,6 +1162,14 @@
             evaluateRiderAuthState();
         }
 
+        function showOrderOnLiveMap(orderId, leg) {
+            const o = ordersMap[orderId];
+            if (!o) return;
+            selectedOrderForRoute = o;
+            setActiveRouteLeg(leg || 'toCustomer');
+            document.getElementById('riderLiveMapCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
         function renderRiderOrders() {
             const listEl = document.getElementById('riderOrdersList');
             if (!listEl || !activeRiderId || !ridersMap[activeRiderId]) return;
@@ -937,11 +1183,9 @@
             }
 
             const isNearEnough = riderDistanceToKitchenKm === null || riderDistanceToKitchenKm <= MAX_RIDER_RADIUS_KM;
-            const toKitchenUrl = buildRiderToKitchenMapUrl();
 
             listEl.innerHTML = approvedOrders.map(o => {
                 const isMine = o.assignedRider && o.assignedRider.id === rider.id;
-                const toCustomerUrl = buildKitchenToCustomerMapUrl(o);
                 const hasCustGps = o.customerCoords && o.customerCoords.lat && o.customerCoords.lng;
 
                 return `
@@ -950,7 +1194,7 @@
                         <div>
                             <p class="font-bold text-white">${escapeHtml(o.id)} • ${escapeHtml(o.itemTitle)} x${o.qty}</p>
                             <p class="text-slate-400">Customer Note: ${escapeHtml(o.customerAddress)} (${escapeHtml(o.distanceKm)} km)</p>
-                            <p class="text-[11px] text-slate-400">Customer GPS: ${hasCustGps ? `<span class="text-emerald-400 font-mono">${Number(o.customerCoords.lat).toFixed(5)}, ${Number(o.customerCoords.lng).toFixed(5)}</span>` : '<span class="text-amber-400">Fallback address used</span>'}</p>
+                            <p class="text-[11px] text-slate-400">Customer GPS: ${hasCustGps ? `<span class="text-emerald-400 font-mono">${Number(o.customerCoords.lat).toFixed(5)}, ${Number(o.customerCoords.lng).toFixed(5)}</span>` : '<span class="text-amber-400">No GPS pinned</span>'}</p>
                             <p class="text-[11px] text-amber-300 mt-0.5">Status: <strong>${escapeHtml(o.riderStatus)}</strong> ${o.feeFinalized ? '• <strong>Arrival Fee Calculated</strong>' : ''}</p>
                         </div>
                         <span class="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold px-2.5 py-1 rounded-lg whitespace-nowrap">
@@ -961,17 +1205,15 @@
                     <div class="pt-1 flex flex-wrap gap-2">
                         ${!o.assignedRider ? (
                             isNearEnough
-                                ? `<button onclick="acceptOrder('${o.id}')" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded-lg cursor-pointer">Accept Order & Open Route to Kitchen</button>`
+                                ? `<button onclick="acceptOrder('${o.id}')" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded-lg cursor-pointer">Accept Order & Track to Kitchen</button>`
                                 : `<span class="text-rose-400 font-semibold">Too far (${riderDistanceToKitchenKm} km > ${MAX_RIDER_RADIUS_KM} km limit)</span>`
                         ) : isMine ? `
-                            <a href="${toKitchenUrl}" target="_blank" rel="noopener noreferrer" class="bg-amber-600 hover:bg-amber-500 text-white font-bold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5">
-                                <i class="fa-solid fa-route"></i>
-                                <span>1. Rider → Kitchen</span>
-                            </a>
-                            <a href="${toCustomerUrl}" target="_blank" rel="noopener noreferrer" class="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5">
-                                <i class="fa-solid fa-map-location-dot"></i>
-                                <span>2. Kitchen → Customer GPS</span>
-                            </a>
+                            <button onclick="showOrderOnLiveMap('${o.id}', 'toKitchen')" class="bg-amber-600 hover:bg-amber-500 text-white font-bold px-3.5 py-2 rounded-lg cursor-pointer">
+                                <i class="fa-solid fa-route mr-1"></i>1. Map: Rider → Kitchen
+                            </button>
+                            <button onclick="showOrderOnLiveMap('${o.id}', 'toCustomer')" class="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3.5 py-2 rounded-lg cursor-pointer">
+                                <i class="fa-solid fa-location-dot mr-1"></i>2. Map: Kitchen → Customer
+                            </button>
                             ${o.riderStatus === 'ACCEPTED_BY_RIDER'
                                 ? `<button onclick="markParcelPickedUp('${o.id}')" class="bg-brand-orange hover:bg-amber-600 text-white font-bold px-3.5 py-2 rounded-lg cursor-pointer">Parcel Picked Up</button>`
                                 : ''}
@@ -987,7 +1229,8 @@
         function acceptOrder(orderId) {
             const rider = ridersMap[activeRiderId];
             if (!rider || !rider.otpVerified) return;
-            const toKitchenUrl = buildRiderToKitchenMapUrl();
+            const order = ordersMap[orderId];
+            if (order) selectedOrderForRoute = order;
 
             db.ref('orders/' + orderId).update({
                 riderStatus: 'ACCEPTED_BY_RIDER',
@@ -1000,22 +1243,21 @@
                     bikeColor: rider.bikeColor
                 }
             }).then(() => {
-                if (toKitchenUrl) {
-                    window.open(toKitchenUrl, '_blank', 'noopener,noreferrer');
-                }
+                setActiveRouteLeg('toKitchen');
+                document.getElementById('riderLiveMapCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             });
         }
 
         function markParcelPickedUp(orderId) {
             const o = ordersMap[orderId];
-            const toCustomerUrl = o ? buildKitchenToCustomerMapUrl(o) : '';
+            if (o) selectedOrderForRoute = o;
+
             db.ref('orders/' + orderId).update({
                 riderStatus: 'PARCEL_PICKED_UP',
                 pickedUpAt: Date.now()
             }).then(() => {
-                if (toCustomerUrl) {
-                    window.open(toCustomerUrl, '_blank', 'noopener,noreferrer');
-                }
+                setActiveRouteLeg('toCustomer');
+                document.getElementById('riderLiveMapCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             });
         }
 
