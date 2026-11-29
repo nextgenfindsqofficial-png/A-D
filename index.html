@@ -404,12 +404,12 @@
         const fallbackImage = "https://images.unsplash.com/photo-1589301760014-d929f3979dbc?auto=format&fit=crop&w=600&q=80";
         const defaultPhoneNumber = "94771234567";
         const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-        const MAX_RIDER_RADIUS_KM = 5;
+        const MAX_RIDER_RADIUS_KM = 15;
         const ARRIVAL_THRESHOLD_KM = 0.25; // Within 250m of drop-off counts as arrived
         const SESSION_KEY = "ad_verified_rider_id";
 
-        // Kitchen reference coordinates (update if needed)
-        const KITCHEN_COORDS = { lat: 7.2906, lng: 80.6337 };
+        // Kitchen reference coordinates (Kaludewala / Parawatta, Matale)
+        const KITCHEN_COORDS = { lat: 7.4931034, lng: 80.6346441 };
 
         const firebaseConfig = {
             apiKey: "AIzaSyDKzNie7S8N6Hk_WAOvzooj0AQXKFO09Ps",
@@ -749,7 +749,6 @@
                 const inside = riderDistanceToKitchenKm <= MAX_RIDER_RADIUS_KM;
                 el.innerHTML = `Distance from kitchen: <strong class="text-white">${riderDistanceToKitchenKm} km</strong> • ${inside ? `<span class="text-emerald-400">Within ${MAX_RIDER_RADIUS_KM} km zone (Eligible)</span>` : `<span class="text-rose-400">Outside ${MAX_RIDER_RADIUS_KM} km zone</span>`}`;
 
-                // Auto-calculate & finalize rider fee when rider arrives at customer drop-off location
                 if (activeRiderId && ridersMap[activeRiderId] && ridersMap[activeRiderId].otpVerified) {
                     Object.values(ordersMap).forEach((o) => {
                         if (o.assignedRider && o.assignedRider.id === activeRiderId && !o.feeFinalized && o.riderStatus !== 'DELIVERED') {
